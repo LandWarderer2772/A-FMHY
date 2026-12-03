@@ -71,9 +71,9 @@ const resolveSiteHost = () => {
 }
 const siteHost = resolveSiteHost()
 export default defineConfig({
-  title: 'FMHY',
+  title: 'A-FMHY',
   description: meta.description,
-  titleTemplate: ':title • freemediaheckyeah',
+  titleTemplate: ':title • amoled-freemediaheckyeah',
   lang: 'en-US',
   lastUpdated: false,
   cleanUrls: true,
@@ -96,7 +96,7 @@ export default defineConfig({
       {
         rel: 'alternate',
         type: 'application/rss+xml',
-        title: 'FMHY RSS Feed',
+        title: 'A-FMHY RSS Feed',
         href: '/feed.rss'
       }
     ],
@@ -154,12 +154,13 @@ export default defineConfig({
           try {
             var d = document.documentElement;
             var mode = localStorage.getItem('vitepress-display-mode');
-            var amoled = localStorage.getItem('vitepress-amoled-enabled') === 'true';
+            var amoledRaw = localStorage.getItem('vitepress-amoled-enabled');
+            var amoled = amoledRaw === null ? true : amoledRaw === 'true';
             var themeName = localStorage.getItem('vitepress-theme-name') || (new Date().getMonth() === 9 ? 'halloween' : 'color-swarm');
             var varsJson = localStorage.getItem('vitepress-theme-vars');
 
             if (!mode) {
-              mode = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+              mode = 'dark';
             }
 
             if (mode === 'dark') {
@@ -354,7 +355,7 @@ export default defineConfig({
     outline: 'deep',
     logo: {
       src: '/fmhy.ico',
-      alt: 'FMHY Logo'
+      alt: 'A-FMHY Logo'
     },
     nav,
     sidebar,
