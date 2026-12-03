@@ -1,18 +1,83 @@
-name:
-  Fork Sync
-  # You name: Sync Fork
+name: Fork Sync
 
 on:
   schedule:
-    - cron: '0 0 * * *' # every 30 minutes
+    - cron: '0 0 * * *' # daily at 00:00 UTC
   workflow_dispatch: # on button click
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: fork-sync-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: tgymnich/fork-sync@v1.8
-        with:
-          base: main
-          head: main
+      - name: Sync with parent repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          parent_info=$(gh api "repos/${REPO}" --jq '"\(.parent.owner.login // "")\t\(.parent.default_branch // "")"')
+          IFS=$'\t' read -r PARENT_OWNER HEAD_BRANCH <<< "$parent_info"
+
+          if [ -z "$PARENT_OWNER" ] || [ -z "$HEAD_BRANCH" ]; then
+            echo "::error::${REPO} does not appear to be a fork with a parent repository."
+            exit 1
+          fi
+
+          pr_number=$(gh api "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&head=${PARENT_OWNER}:${HEAD_BRANCH}" --jq '.[0].number // empty')
+
+          if [ -z "$pr_number" ]; then
+            ahead_by=$(gh api "repos/${REPO}/compare/${BASE_BRANCH}...${PARENT_OWNER}:${HEAD_BRANCH}" --jq '.ahead_by')
+            if [ "${ahead_by:-0}" -eq 0 ]; then
+              echo "Already up to date with ${PARENT_OWNER}:${HEAD_BRANCH}."
+              exit 0
+            fi
+
+            pr_number=$(gh api "repos/${REPO}/pulls" --method POST \
+              -f title="Fork Sync: Update from parent repository" \
+              -f head="${PARENT_OWNER}:${HEAD_BRANCH}" \
+              -f base="${BASE_BRANCH}" \
+              -f body="Automated sync from \`${PARENT_OWNER}:${HEAD_BRANCH}\`." \
+              --jq '.number')
+            echo "Created PR #${pr_number}."
+          else
+            echo "Found existing open PR #${pr_number}."
+          fi
+
+          workflow_files=$(gh api --paginate "repos/${REPO}/pulls/${pr_number}/files" --jq '.[].filename' | grep '^\.github/workflows/' || true)
+
+          if [ -n "$workflow_files" ]; then
+            marker="<!-- fork-sync-workflow-notice -->"
+            has_notice=$(gh api --paginate "repos/${REPO}/issues/${pr_number}/comments" --jq --arg m "$marker" '[.[] | select(.body | contains($m))] | length')
+            if [ "${has_notice:-0}" -eq 0 ]; then
+              files_md=$(printf '%s\n' "$workflow_files" | sed 's/^/- `/;s/$/`/')
+              body=$(printf '%s\n\nThis Fork Sync PR modifies workflow files, which `GITHUB_TOKEN` cannot auto-merge:\n\n%s\n\nPlease review and merge this PR manually.' "$marker" "$files_md")
+              gh api "repos/${REPO}/issues/${pr_number}/comments" --method POST -f body="$body" >/dev/null
+            fi
+            echo "::warning title=Manual merge required::PR #${pr_number} modifies .github/workflows/* and cannot be auto-merged by GITHUB_TOKEN."
+            exit 0
+          fi
+
+          for attempt in 1 2 3 4; do
+            if output=$(gh api "repos/${REPO}/pulls/${pr_number}/merge" --method PUT -f merge_method="merge" 2>&1); then
+              echo "Merged PR #${pr_number}."
+              exit 0
+            fi
+            echo "Merge attempt ${attempt} failed: ${output}"
+            if [ "$attempt" -lt 4 ]; then
+              sleep 10
+            fi
+          done
+
+          mergeable_state=$(gh api "repos/${REPO}/pulls/${pr_number}" --jq '.mergeable_state // "unknown"')
+          echo "::error::Failed to auto-merge PR #${pr_number} (mergeable_state=${mergeable_state})."
+          exit 1

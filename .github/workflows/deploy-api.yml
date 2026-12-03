@@ -18,6 +18,7 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   ci:
+    if: github.repository == 'fmhy/edit' || github.event_name == 'workflow_dispatch'
     name: Build and Deploy
     runs-on: ubuntu-latest
     strategy:
