@@ -15,7 +15,13 @@ footer: true
 
 This covers links that have been added, updated, or removed by watching GitHub for changes
 
-**https://d.fmhy.bid/rss.xml**
+**https://fmhy.net/recently-removed**
+
+This page lists sites that were removed from the wiki in the last 30 days
+
+**https://fmhy.net/feed.rss**
+
+**https://x.fmhy.bid/rss.xml**
 
 FMHY RSS Feed
 

@@ -4,41 +4,151 @@ import DefaultTheme from 'vitepress/theme'
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Announcement from './components/Announcement.vue'
 import Base64Dialog from './components/Base64Dialog.vue'
+import CriticalDialog from './components/CriticalDialog.vue'
 import Sidebar from './components/SidebarCard.vue'
+import {
+  dismissCritical,
+  isCriticalDismissed
+} from './composables/criticalNotes'
+import { getCriticalNote } from './composables/criticalRegistry'
 import { useSearchFromQuery } from './composables/searchFromQuery'
+import { useSearchPrefetch } from './composables/searchPrefetch'
 
 useSearchFromQuery()
+useSearchPrefetch()
 
 const { Layout } = DefaultTheme
 const showBase64Dialog = ref(false)
 const formattedUrl = ref('')
+const showCriticalDialog = ref(false)
+const criticalTitle = ref('')
+const criticalBodyHtml = ref('')
+const criticalNoteId = ref('')
+const criticalContentHash = ref('')
+const criticalTargetUrl = ref('')
 const route = useRoute()
+
+// Shared interception logic for the warning (critical note) gate and the
+// rentry.co base64 interstitial. Left click, middle click and the middle
+// mousedown fallback all go through these so they behave identically.
+const findCriticalBadge = (link: HTMLAnchorElement) => {
+  // Critical notes: links a warning guards are tagged at build time with
+  // data-critical-note (see utils/markdown.ts). Other links in the same
+  // item (/ GitHub, / Features, a different site) pass through normally.
+  const noteId = (link as HTMLElement).dataset.criticalNote
+  if (!noteId) return null
+  const selector = `.critical-badge-wrap[data-note-id="${CSS.escape(noteId)}"]`
+  return (
+    link.closest('li')?.querySelector<HTMLElement>(selector) ??
+    document.querySelector<HTMLElement>(selector) ??
+    null
+  )
+}
+
+const isBase64Href = (href: string) =>
+  href.includes('https://rentry.co/FMHYB64') ||
+  href.startsWith('https://rentry.co/FMHYB64')
+
+// True only when this anchor would actually open one of the dialogs, so a
+// middle mousedown is never cancelled for links that pass straight through.
+const shouldInterceptLink = (link: HTMLAnchorElement) => {
+  const badge = findCriticalBadge(link)
+  if (badge) {
+    const badgeId = badge.dataset.noteId ?? ''
+    const badgeHash = badge.dataset.contentHash ?? ''
+    return !(badgeId && isCriticalDismissed(badgeId, badgeHash))
+  }
+  if (isBase64Href(link.href)) {
+    return localStorage.getItem('fmhy-base64-dialog-preference') !== 'true'
+  }
+  return false
+}
+
+// Intercepts one anchor and returns whether it did. The gates run in the
+// same order as before: critical note first, then the base64 interstitial.
+const interceptLink = (e: MouseEvent, link: HTMLAnchorElement): boolean => {
+  const badge = findCriticalBadge(link)
+  if (badge) {
+    const badgeId = badge.dataset.noteId ?? ''
+    const badgeHash = badge.dataset.contentHash ?? ''
+    if (badgeId && isCriticalDismissed(badgeId, badgeHash)) {
+      return false // dismissed earlier — let the link open normally
+    }
+    e.preventDefault()
+    e.stopPropagation()
+    criticalTargetUrl.value = link.href
+    criticalTitle.value =
+      badge.getAttribute('title')?.replace(/^Warning:\s*/, '') ?? 'Warning'
+    criticalNoteId.value = badgeId
+    criticalContentHash.value = badgeHash
+    const registered = getCriticalNote(badgeId)
+    criticalBodyHtml.value =
+      registered?.html ??
+      badge.querySelector('.critical-badge-hidden-body')?.innerHTML ??
+      badge.querySelector('.critical-badge-body')?.innerHTML ??
+      ''
+    if (registered?.title) criticalTitle.value = registered.title
+    showCriticalDialog.value = true
+    return true
+  }
+
+  const href = link.href
+  if (typeof href === 'string') {
+    if (isBase64Href(href)) {
+      const dontShow = localStorage.getItem('fmhy-base64-dialog-preference')
+      if (dontShow === 'true') {
+        return false // Let the link click proceed normally
+      }
+
+      e.preventDefault()
+      e.stopPropagation()
+      formattedUrl.value = href
+      showBase64Dialog.value = true
+      return true
+    }
+  }
+
+  return false
+}
+
+// The anchor containing the event target, if any.
+const linkFromEvent = (e: MouseEvent) => {
+  const target = e.target as HTMLElement
+  const link = target.closest ? target.closest('a') : null
+  return link as HTMLAnchorElement | null
+}
 
 const handleClick = (e: MouseEvent) => {
   // Check if the clicked element is a link or within a link
-  const target = e.target as HTMLElement
-  const link = target.closest ? target.closest('a') : null
+  const link = linkFromEvent(e)
+  if (link) interceptLink(e, link)
+}
 
-  if (link) {
-    const href = (link as HTMLAnchorElement).href
+// A middle click opens the link in a new tab by default, so that default has
+// to be cancelled before the helper runs and raises the same dialogs.
+const handleAuxClick = (e: MouseEvent) => {
+  if (e.button !== 1) return
+  const link = linkFromEvent(e)
+  if (!link) return
+  if (!shouldInterceptLink(link)) return
+  e.preventDefault()
+  interceptLink(e, link)
+}
 
-    if (typeof href === 'string') {
-      if (
-        href.includes('https://rentry.co/FMHYB64') ||
-        href.startsWith('https://rentry.co/FMHYB64')
-      ) {
-        const dontShow = localStorage.getItem('fmhy-base64-dialog-preference')
-        if (dontShow === 'true') {
-          return // Let the link click proceed normally
-        }
+// Fallback for Windows autoscroll, and for browsers that will not cancel the
+// open-in-new-tab default from auxclick alone. Only a middle mousedown on a
+// link that will raise a dialog is cancelled.
+const handleMiddleMouseDown = (e: MouseEvent) => {
+  if (e.button !== 1) return false
+  const link = linkFromEvent(e)
+  if (!link) return false
+  if (!shouldInterceptLink(link)) return false
+  e.preventDefault()
+  return true
+}
 
-        e.preventDefault()
-        e.stopPropagation()
-        formattedUrl.value = href
-        showBase64Dialog.value = true
-      }
-    }
-  }
+const onCriticalDismiss = (id: string, hash: string) => {
+  dismissCritical(id, hash)
 }
 
 const getHashTarget = () => {
@@ -84,41 +194,33 @@ const correctInitialHashScroll = async () => {
 }
 
 let insetResizeObserver: ResizeObserver | undefined
-let insetMutationObserver: MutationObserver | undefined
 
 const updateScrollInset = () => {
   const nav = document.querySelector<HTMLElement>('.VPNav')
   const localNav = document.querySelector<HTMLElement>('.VPLocalNav')
-  const visibleHeight = (element: HTMLElement | null, hidden = false) =>
-    element && !hidden && getComputedStyle(element).display !== 'none'
+  const visibleHeight = (element: HTMLElement | null) =>
+    element && getComputedStyle(element).display !== 'none'
       ? element.getBoundingClientRect().height
       : 0
 
-  const inset =
-    visibleHeight(nav, nav?.classList.contains('nav-hidden')) +
-    visibleHeight(localNav) +
-    16
+  const inset = visibleHeight(nav) + visibleHeight(localNav) + 16
   document.documentElement.style.setProperty(
     '--fmhy-scroll-inset',
     `${inset}px`
   )
-  if (resizing && hashIsAligned) scheduleHashRealignment()
 }
 
 const observeScrollInset = () => {
+  insetResizeObserver?.disconnect()
+
   const elements = [
     document.querySelector<HTMLElement>('.VPNav'),
     document.querySelector<HTMLElement>('.VPLocalNav')
   ].filter((element): element is HTMLElement => !!element)
 
   insetResizeObserver = new ResizeObserver(updateScrollInset)
-  insetMutationObserver = new MutationObserver(updateScrollInset)
   for (const element of elements) {
     insetResizeObserver.observe(element)
-    insetMutationObserver.observe(element, {
-      attributes: true,
-      attributeFilter: ['class', 'style']
-    })
   }
   updateScrollInset()
 }
@@ -169,55 +271,23 @@ const scheduleMobileLinkUpdate = () => {
 // update until Vue has mounted the new items.
 const handleAnyClick = () => requestAnimationFrame(scheduleMobileLinkUpdate)
 
-let hashIsAligned = false
-let resizing = false
-let resizeFrame = 0
-let resizeEndTimer: ReturnType<typeof setTimeout> | undefined
-
-const scheduleHashRealignment = () => {
-  cancelAnimationFrame(resizeFrame)
-  resizeFrame = requestAnimationFrame(() => {
-    resizeFrame = 0
-    if (hashIsAligned) getHashTarget()?.scrollIntoView({ block: 'start' })
-  })
-}
-
-const rememberHashAlignment = () => {
-  if (resizing) return
-  const target = getHashTarget()
-  const margin = target
-    ? Number.parseFloat(getComputedStyle(target).scrollMarginTop)
-    : 0
-  hashIsAligned =
-    !!target && Math.abs(target.getBoundingClientRect().top - margin) < 2
-}
-
-const preserveAlignedHash = () => {
-  resizing = true
-  document.documentElement.classList.add('vp-resizing')
-  scheduleHashRealignment()
-
-  clearTimeout(resizeEndTimer)
-  resizeEndTimer = setTimeout(() => {
-    resizing = false
-    document.documentElement.classList.remove('vp-resizing')
-    rememberHashAlignment()
-  }, 150)
-}
-
 watch(
   () => route.path,
   () => {
     cachedAnchors = null
+    observeScrollInset()
     scheduleMobileLinkUpdate()
-  }
+  },
+  { flush: 'post' }
 )
 
 onMounted(() => {
   window.addEventListener('click', handleClick, { capture: true })
+  window.addEventListener('auxclick', handleAuxClick, { capture: true })
+  window.addEventListener('mousedown', handleMiddleMouseDown, {
+    capture: true
+  })
   window.addEventListener('scroll', scheduleMobileLinkUpdate, { passive: true })
-  window.addEventListener('scroll', rememberHashAlignment, { passive: true })
-  window.addEventListener('resize', preserveAlignedHash, { passive: true })
   window.addEventListener('click', handleAnyClick, { passive: true })
   observeScrollInset()
   scheduleMobileLinkUpdate()
@@ -225,15 +295,13 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  cancelAnimationFrame(resizeFrame)
-  clearTimeout(resizeEndTimer)
-  document.documentElement.classList.remove('vp-resizing')
   insetResizeObserver?.disconnect()
-  insetMutationObserver?.disconnect()
   window.removeEventListener('click', handleClick, { capture: true })
+  window.removeEventListener('auxclick', handleAuxClick, { capture: true })
+  window.removeEventListener('mousedown', handleMiddleMouseDown, {
+    capture: true
+  })
   window.removeEventListener('scroll', scheduleMobileLinkUpdate)
-  window.removeEventListener('scroll', rememberHashAlignment)
-  window.removeEventListener('resize', preserveAlignedHash)
   window.removeEventListener('click', handleAnyClick)
 })
 </script>
@@ -260,6 +328,17 @@ onUnmounted(() => {
     :url="formattedUrl"
     @close="showBase64Dialog = false"
   />
+  <CriticalDialog
+    v-if="showCriticalDialog"
+    :title="criticalTitle"
+    :note-id="criticalNoteId"
+    :content-hash="criticalContentHash"
+    :target-url="criticalTargetUrl"
+    @close="showCriticalDialog = false"
+    @dismiss="onCriticalDismiss"
+  >
+    <div v-html="criticalBodyHtml"></div>
+  </CriticalDialog>
 </template>
 
 <style>

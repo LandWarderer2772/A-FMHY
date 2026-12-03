@@ -17,15 +17,9 @@ Search engine hosted on Streamlit
 
 ---
 
-### [FMHY.net Search](https://fmhy.net/)
+### [Website Search](https://fmhy.net/)
 
-Search engine hosted on FMHY.net
-
----
-
-### [⁠FMHY λ Seλrch](https://search.fmhy.bid/)
-
-FMHY semantic search engine
+Built-in search on **fmhy.net** and its mirrors.
 
 ---
 
